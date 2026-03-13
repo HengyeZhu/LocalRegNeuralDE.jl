@@ -1,11 +1,76 @@
-import OrdinaryDiffEq: constvalue, recursive_unitless_bottom_eltype, @OnDemandTableauExtract
+_step_eltype(x::Number) = typeof(x)
+_step_eltype(x::AbstractArray{T}) where {T} = T
 
-function _perform_step(integrator, cache::Tsit5ConstantCache, p, reg_type::Val)
+function _tsit5_tableau(::Type{T}, ::Type{T2}) where {T, T2}
+  return (; c1=convert(T2, 0.161), c2=convert(T2, 0.327), c3=convert(T2, 0.9),
+          c4=convert(T2, 0.9800255409045097), a21=convert(T, 0.161),
+          a31=convert(T, -0.008480655492356989), a32=convert(T, 0.335480655492357),
+          a41=convert(T, 2.8971530571054935), a42=convert(T, -6.359448489975075),
+          a43=convert(T, 4.3622954328695815), a51=convert(T, 5.325864828439257),
+          a52=convert(T, -11.748883564062828), a53=convert(T, 7.4955393428898365),
+          a54=convert(T, -0.09249506636175525), a61=convert(T, 5.86145544294642),
+          a62=convert(T, -12.92096931784711), a63=convert(T, 8.159367898576159),
+          a64=convert(T, -0.071584973281401), a65=convert(T, -0.028269050394068383),
+          a71=convert(T, 0.09646076681806523), a72=convert(T, 0.01),
+          a73=convert(T, 0.4798896504144996), a74=convert(T, 1.379008574103742),
+          a75=convert(T, -3.290069515436081), a76=convert(T, 2.324710524099774),
+          btilde1=convert(T, -0.00178001105222577714),
+          btilde2=convert(T, -0.0008164344596567469),
+          btilde3=convert(T, 0.007880878010261995),
+          btilde4=convert(T, -0.1447110071732629),
+          btilde5=convert(T, 0.5823571654525552),
+          btilde6=convert(T, -0.45808210592918697),
+          btilde7=convert(T, 0.015151515151515152))
+end
+
+function _integrator_nfe(integrator)
+  if hasproperty(integrator, :stats) && hasproperty(integrator.stats, :nf)
+    return integrator.stats.nf
+  elseif hasproperty(integrator, :sol) && hasproperty(integrator.sol, :destats)
+    return integrator.sol.destats.nf
+  end
+  return 0
+end
+
+function _perform_step(integrator, cache, p, reg_type::Val)
+  integrator.alg isa Tsit5 || throw(ArgumentError("ODE regularization only supports Tsit5()"))
   @unpack t, dt, uprev, u, f = integrator
 
-  T = constvalue(recursive_unitless_bottom_eltype(u))
-  T2 = constvalue(typeof(one(t)))
-  @OnDemandTableauExtract Tsit5ConstantCacheActual T T2
+  T = _step_eltype(u)
+  T2 = typeof(one(t))
+  tableau = _tsit5_tableau(T, T2)
+  c1 = tableau.c1
+  c2 = tableau.c2
+  c3 = tableau.c3
+  c4 = tableau.c4
+  a21 = tableau.a21
+  a31 = tableau.a31
+  a32 = tableau.a32
+  a41 = tableau.a41
+  a42 = tableau.a42
+  a43 = tableau.a43
+  a51 = tableau.a51
+  a52 = tableau.a52
+  a53 = tableau.a53
+  a54 = tableau.a54
+  a61 = tableau.a61
+  a62 = tableau.a62
+  a63 = tableau.a63
+  a64 = tableau.a64
+  a65 = tableau.a65
+  a71 = tableau.a71
+  a72 = tableau.a72
+  a73 = tableau.a73
+  a74 = tableau.a74
+  a75 = tableau.a75
+  a76 = tableau.a76
+  btilde1 = tableau.btilde1
+  btilde2 = tableau.btilde2
+  btilde3 = tableau.btilde3
+  btilde4 = tableau.btilde4
+  btilde5 = tableau.btilde5
+  btilde6 = tableau.btilde6
+  btilde7 = tableau.btilde7
 
   k1 = integrator.fsalfirst
   a = dt * a21
@@ -25,24 +90,24 @@ function _perform_step(integrator, cache::Tsit5ConstantCache, p, reg_type::Val)
             btilde5 * k5 +
             btilde6 * k6 +
             btilde7 * k7)
-  reg_val = _compute_regularization_value(cache, reg_type, utilde, uprev, u,
+  reg_val = _compute_regularization_value(reg_type, utilde, uprev, u,
                                           integrator.opts.abstol, integrator.opts.reltol,
                                           k7, k6, u, g6, dt)
-  return u, reg_val, 6 + integrator.sol.destats.nf, dt
+  return u, reg_val, 6 + _integrator_nfe(integrator), dt
 end
 
-function _compute_regularization_value(::Tsit5ConstantCache, ::Val{:error_estimate}, utilde,
-                                       uprev, u, abstol, reltol, k7, k6, g7, g6, dt)
+function _compute_regularization_value(::Val{:error_estimate}, utilde, uprev, u, abstol,
+                                       reltol, k7, k6, g7, g6, dt)
   return (sqrt(sum(abs2, _calculate_residuals(utilde, uprev, u, abstol, reltol)) /
                length(u)) * dt)
 end
 
-function _compute_regularization_value(::Tsit5ConstantCache, ::Val{:stiffness_estimate},
-                                       utilde, uprev, u, abstol, reltol, k7, k6, g7, g6, dt)
-  # NOTE: 3.5068f0 is OrdinaryDiffEq.alg_stability_size(Tsit5())
+function _compute_regularization_value(::Val{:stiffness_estimate}, utilde, uprev, u, abstol,
+                                       reltol, k7, k6, g7, g6, dt)
   den = sqrt(mean(abs2, g7 .- g6))
-  iszero(den) && return 0.0f0
-  est = abs(sqrt(mean(abs2, k7 .- k6)) ./ (den + eps(eltype(u)))) ./ 3.5068f0
+  iszero(den) && return zero(den)
+  stability_size = convert(_step_eltype(u), 3.5068)
+  est = abs(sqrt(mean(abs2, k7 .- k6)) / (den + eps(_step_eltype(u)))) / stability_size
   return est
 end
 
