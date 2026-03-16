@@ -1,5 +1,27 @@
 import OrdinaryDiffEq: constvalue, recursive_unitless_bottom_eltype, @OnDemandTableauExtract
 
+function _tsit5_tableau(::Type{T}, ::Type{T2}) where {T, T2}
+  return (; c1=convert(T2, 0.161), c2=convert(T2, 0.327), c3=convert(T2, 0.9),
+          c4=convert(T2, 0.9800255409045097), a21=convert(T, 0.161),
+          a31=convert(T, -0.008480655492356989), a32=convert(T, 0.335480655492357),
+          a41=convert(T, 2.8971530571054935), a42=convert(T, -6.359448489975075),
+          a43=convert(T, 4.3622954328695815), a51=convert(T, 5.325864828439257),
+          a52=convert(T, -11.748883564062828), a53=convert(T, 7.4955393428898365),
+          a54=convert(T, -0.09249506636175525), a61=convert(T, 5.86145544294642),
+          a62=convert(T, -12.92096931784711), a63=convert(T, 8.159367898576159),
+          a64=convert(T, -0.071584973281401), a65=convert(T, -0.028269050394068383),
+          a71=convert(T, 0.09646076681806523), a72=convert(T, 0.01),
+          a73=convert(T, 0.4798896504144996), a74=convert(T, 1.379008574103742),
+          a75=convert(T, -3.290069515436081), a76=convert(T, 2.324710524099774),
+          btilde1=convert(T, -0.00178001105222577714),
+          btilde2=convert(T, -0.0008164344596567469),
+          btilde3=convert(T, 0.007880878010261995),
+          btilde4=convert(T, -0.1447110071732629),
+          btilde5=convert(T, 0.5823571654525552),
+          btilde6=convert(T, -0.45808210592918697),
+          btilde7=convert(T, 0.015151515151515152))
+end
+
 function _perform_step(integrator, cache::Tsit5ConstantCache, p, reg_type::Val)
   @unpack t, dt, uprev, u, f = integrator
 
@@ -31,6 +53,69 @@ function _perform_step(integrator, cache::Tsit5ConstantCache, p, reg_type::Val)
   return u, reg_val, 6 + integrator.sol.destats.nf, dt
 end
 
+function _perform_tsit5_step(integrator, p, reg_type::Val)
+  @unpack t, dt, uprev, u, f = integrator
+
+  T = u isa Number ? typeof(u) : eltype(u)
+  T2 = typeof(one(t))
+  tableau = _tsit5_tableau(T, T2)
+  c1 = tableau.c1
+  c2 = tableau.c2
+  c3 = tableau.c3
+  c4 = tableau.c4
+  a21 = tableau.a21
+  a31 = tableau.a31
+  a32 = tableau.a32
+  a41 = tableau.a41
+  a42 = tableau.a42
+  a43 = tableau.a43
+  a51 = tableau.a51
+  a52 = tableau.a52
+  a53 = tableau.a53
+  a54 = tableau.a54
+  a61 = tableau.a61
+  a62 = tableau.a62
+  a63 = tableau.a63
+  a64 = tableau.a64
+  a65 = tableau.a65
+  a71 = tableau.a71
+  a72 = tableau.a72
+  a73 = tableau.a73
+  a74 = tableau.a74
+  a75 = tableau.a75
+  a76 = tableau.a76
+  btilde1 = tableau.btilde1
+  btilde2 = tableau.btilde2
+  btilde3 = tableau.btilde3
+  btilde4 = tableau.btilde4
+  btilde5 = tableau.btilde5
+  btilde6 = tableau.btilde6
+  btilde7 = tableau.btilde7
+
+  k1 = integrator.fsalfirst
+  a = dt * a21
+  k2 = f(uprev + a * k1, p, t + c1 * dt)
+  k3 = f(uprev + dt * (a31 * k1 + a32 * k2), p, t + c2 * dt)
+  k4 = f(uprev + dt * (a41 * k1 + a42 * k2 + a43 * k3), p, t + c3 * dt)
+  k5 = f(uprev + dt * (a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4), p, t + c4 * dt)
+  g6 = uprev + dt * (a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5)
+  k6 = f(g6, p, t + dt)
+  u = uprev + dt * (a71 * k1 + a72 * k2 + a73 * k3 + a74 * k4 + a75 * k5 + a76 * k6)
+  integrator.fsallast = f(u, p, t + dt)
+  k7 = integrator.fsallast
+  utilde = dt * (btilde1 * k1 +
+            btilde2 * k2 +
+            btilde3 * k3 +
+            btilde4 * k4 +
+            btilde5 * k5 +
+            btilde6 * k6 +
+            btilde7 * k7)
+  reg_val = _compute_regularization_value(reg_type, utilde, uprev, u,
+                                          integrator.opts.abstol, integrator.opts.reltol,
+                                          k7, k6, u, g6, dt)
+  return u, reg_val, 6 + integrator.sol.destats.nf, dt
+end
+
 function _compute_regularization_value(::Tsit5ConstantCache, ::Val{:error_estimate}, utilde,
                                        uprev, u, abstol, reltol, k7, k6, g7, g6, dt)
   return (sqrt(sum(abs2, _calculate_residuals(utilde, uprev, u, abstol, reltol)) /
@@ -44,6 +129,56 @@ function _compute_regularization_value(::Tsit5ConstantCache, ::Val{:stiffness_es
   iszero(den) && return 0.0f0
   est = abs(sqrt(mean(abs2, k7 .- k6)) ./ (den + eps(eltype(u)))) ./ 3.5068f0
   return est
+end
+
+function _compute_regularization_value(::Val{:error_estimate}, utilde, uprev, u, abstol,
+                                       reltol, k7, k6, g7, g6, dt)
+  return (sqrt(sum(abs2, _calculate_residuals(utilde, uprev, u, abstol, reltol)) /
+               length(u)) * dt)
+end
+
+function _compute_regularization_value(::Val{:stiffness_estimate}, utilde, uprev, u, abstol,
+                                       reltol, k7, k6, g7, g6, dt)
+  den = sqrt(mean(abs2, g7 .- g6))
+  iszero(den) && return 0.0f0
+  est = abs(sqrt(mean(abs2, k7 .- k6)) ./ (den + eps(eltype(u)))) ./ 3.5068f0
+  return est
+end
+
+function _perform_eulerheun_step(integrator, p)
+  @unpack t, dt, uprev, W = integrator
+  prob = integrator.sol.prob
+  drift1 = integrator.f(uprev, p, t)
+  diffusion1 = integrator.g(uprev, p, t)
+  if StochasticDiffEq.is_diagonal_noise(prob)
+    noise1 = diffusion1 .* W.dW
+  else
+    noise1 = diffusion1 * W.dW
+  end
+  tmp = @.. uprev + dt * drift1 + noise1
+  drift_tmp = integrator.f(tmp, p, t + dt)
+  diffusion2 = (diffusion1 .+ integrator.g(tmp, p, t + dt)) ./ 2
+  if StochasticDiffEq.is_diagonal_noise(prob)
+    noise2 = diffusion2 .* W.dW
+  else
+    noise2 = diffusion2 * W.dW
+  end
+  u = uprev .+ (dt / 2) .* (drift1 .+ drift_tmp) .+ noise2
+
+  predictor = uprev + dt * drift1
+  drift2 = integrator.f(predictor, p, t + dt)
+  Ed = dt * (drift2 - drift1) / 2
+
+  utilde = uprev + diffusion1 * integrator.sqdt
+  ggprime = (integrator.g(utilde, p, t) .- diffusion1) ./ integrator.sqdt
+  En = ggprime .* (W.dW .^ 2) ./ 2
+
+  EEst = sqrt(sum(abs2,
+                  _calculate_residuals(Ed, En, uprev, u, integrator.opts.abstol,
+                                       integrator.opts.reltol, integrator.opts.delta)) /
+              length(u))
+
+  return u, EEst * dt, 0, dt
 end
 
 function _perform_step(integrator, cache::FourStageSRIConstantCache, p)

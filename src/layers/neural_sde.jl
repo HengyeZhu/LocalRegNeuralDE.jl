@@ -19,6 +19,14 @@ struct NeuralDSDE{R, Dr <: AbstractExplicitLayer, Di <: AbstractExplicitLayer, S
   end
 end
 
+_perform_sde_localreg_step(::NeuralDSDE{R, Dr, Di, So}, integrator, p) where {R, Dr, Di,
+                                                                               So <:
+                                                                               EulerHeun} =
+  _perform_eulerheun_step(integrator, p)
+
+_perform_sde_localreg_step(::NeuralDSDE, integrator, p) =
+  _perform_step(integrator, integrator.cache, p)
+
 function Lux.initialstates(rng::AbstractRNG, layer::NeuralDSDE)
   randn(rng)
   return (; drift=Lux.initialstates(rng, layer.drift),
@@ -95,7 +103,7 @@ function (n::NeuralDSDE{:unbiased})(x, ps, st, ::Val{true})
                                                                kwargs...)
   integrator = _get_dsde_integrator(sol, t1, dudt, g, (t1, t2), ps, n.solver, n.sensealg;
                                     kwargs...)
-  (_, reg_val, _) = _perform_step(integrator, integrator.cache, ps)
+  (_, reg_val, _) = _perform_sde_localreg_step(n, integrator, ps)
 
   sol = needs_correction ? _CorrectedDESolution(sol, n.kwargs[:saveat], t1) : sol
 
@@ -115,7 +123,7 @@ function (n::NeuralDSDE{:biased})(x, ps, st, ::Val{true})
   t1 = rand(rng, sol.t[1:(end - 1)])
   integrator = _get_dsde_integrator(sol, t1, dudt, g, (t1, n.tspan[2]), ps, n.solver,
                                     n.sensealg; kwargs...)
-  (_, reg_val, _) = _perform_step(integrator, integrator.cache, ps)
+  (_, reg_val, _) = _perform_sde_localreg_step(n, integrator, ps)
 
   return sol,
          (; drift=st_1, diffusion=st_2, nfe_drift=nfes[1], nfe_diffusion=nfes[2], reg_val,
